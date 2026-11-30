@@ -1,0 +1,1068 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Moonlit Waltz</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: #070b19;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<script>
+(() => {
+'use strict';
+
+/* =====================================================================
+   0. QUICK SETTINGS (easy things to tweak)
+   ===================================================================== */
+const PLAYBACK_SPEED = 1.0;   // 1 = normal, 0.5 = half speed, 2 = double speed
+const REFLECTION_STRENGTH = 0.26; // 0 = no floor reflection, 0.5 = strong mirror
+const BOKEH_COUNT = 48;       // background light particles
+
+/* =====================================================================
+   1. CANVAS SETUP
+   - Main canvas fills the window (with high-DPI support)
+   - bgCanvas: static sky/floor painted once per resize (fast)
+   - reflCanvas: half-resolution buffer for the soft floor reflection
+   ===================================================================== */
+const canvas  = document.getElementById('stage');
+const mainCtx = canvas.getContext('2d');
+let   ctx     = mainCtx;      // the context currently being drawn into
+
+const bgCanvas   = document.createElement('canvas');
+const bgCtx      = bgCanvas.getContext('2d');
+const reflCanvas = document.createElement('canvas');
+const reflCtx    = reflCanvas.getContext('2d');
+
+let W = 0, H = 0, DPR = 1;    // canvas size in device pixels
+let CX = 0;                   // horizontal centre of the stage
+let HORIZON = 0;              // y of the distant horizon
+let FLOOR = 0;                // y where the dancers' feet touch the floor
+let S = 1;                    // pixels per "world unit" (a man is ~180 units tall)
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = Math.floor(window.innerWidth * DPR);
+  H = Math.floor(window.innerHeight * DPR);
+  canvas.width = W;
+  canvas.height = H;
+  CX = W / 2;
+  HORIZON = H * 0.64;
+  FLOOR = H * 0.82;
+  // Fit the dancers to the screen height but keep the whole dance visible on narrow screens
+  S = Math.min(H * 0.46 / 185, W * 0.94 / 270);
+  reflCanvas.width = Math.ceil(W / 2);
+  reflCanvas.height = Math.ceil(H / 2);
+  buildBackground();
+  buildStars();
+}
+window.addEventListener('resize', resize);
+
+/* =====================================================================
+   2. COLOR & LIGHTING
+   ===================================================================== */
+const COLORS = {
+  // Sky
+  skyTop: '#070b19', skyMid: '#111a3c', skyLow: '#3a3556',
+  skyAmber: '#d49656', skyGold: '#f2d39a',
+  silverBlue: '174,192,226',
+  glowWarm: '255,206,140',
+  // Floor
+  floorTop: '#3b3040', floorMid: '#141526', floorBottom: '#04050a',
+  // The man: black tailored suit
+  suitRim: 'rgba(232,218,196,0.95)',
+  shirt: '#9aa1b6',
+  manHair: '#06060a', manHairRim: 'rgba(200,208,235,0.85)',
+  // Skin (both) — dark silhouette with a warm golden rim
+  skinRim: 'rgba(250,208,160,0.95)',
+  // The woman: flowing light-blue dress
+  dress: '#8ecae6', dressHi: '#bde0fe', dressRim: 'rgba(225,244,255,0.95)',
+  // Textured bob, dark brown
+  womanHair: '#2b1b17', womanHairRim: 'rgba(226,160,108,0.95)',
+  // Shoes
+  shoeRim: 'rgba(210,215,235,0.9)'
+};
+
+// Paint the static background (sky, moon, glow, light rays, hills, floor)
+function buildBackground() {
+  bgCanvas.width = W; bgCanvas.height = H;
+  const g = bgCtx;
+
+  // --- Sky gradient: midnight blue -> amber/gold at the horizon
+  const sky = g.createLinearGradient(0, 0, 0, HORIZON);
+  sky.addColorStop(0, COLORS.skyTop);
+  sky.addColorStop(0.42, COLORS.skyMid);
+  sky.addColorStop(0.7, COLORS.skyLow);
+  sky.addColorStop(0.9, COLORS.skyAmber);
+  sky.addColorStop(1, COLORS.skyGold);
+  g.fillStyle = sky;
+  g.fillRect(0, 0, W, HORIZON + 2);
+
+  // --- Silver-blue haze toward the horizon
+  const hz = g.createLinearGradient(0, HORIZON - H * 0.18, 0, HORIZON);
+  hz.addColorStop(0, `rgba(${COLORS.silverBlue},0)`);
+  hz.addColorStop(0.7, `rgba(${COLORS.silverBlue},0.16)`);
+  hz.addColorStop(1, `rgba(${COLORS.silverBlue},0.3)`);
+  g.fillStyle = hz;
+  g.fillRect(0, HORIZON - H * 0.18, W, H * 0.18 + 2);
+
+  // --- Moon with a soft silver halo
+  const m = Math.min(W, H), mx = W * 0.78, my = H * 0.16, mr = m * 0.032;
+  const mg = g.createRadialGradient(mx, my, mr * 0.5, mx, my, mr * 9);
+  mg.addColorStop(0, 'rgba(225,232,255,0.38)');
+  mg.addColorStop(0.25, 'rgba(190,205,245,0.12)');
+  mg.addColorStop(1, 'rgba(190,205,245,0)');
+  g.fillStyle = mg; g.fillRect(0, 0, W, H);
+  const md = g.createRadialGradient(mx - mr * 0.3, my - mr * 0.3, mr * 0.1, mx, my, mr);
+  md.addColorStop(0, '#fffdf4'); md.addColorStop(1, '#d9dcea');
+  g.fillStyle = md; g.beginPath(); g.arc(mx, my, mr, 0, Math.PI * 2); g.fill();
+  g.fillStyle = 'rgba(120,125,150,0.12)';
+  [[-0.3, -0.2, 0.25], [0.25, 0.15, 0.18], [0.05, 0.4, 0.12], [-0.1, 0.1, 0.1]].forEach(([dx, dy, r]) => {
+    g.beginPath(); g.arc(mx + dx * mr, my + dy * mr, r * mr, 0, Math.PI * 2); g.fill();
+  });
+
+  // --- Warm backlight behind the dancers (source of the rim lighting)
+  const lx = CX, ly = HORIZON;
+  const bl = g.createRadialGradient(lx, ly, 0, lx, ly, Math.max(W, H) * 0.6);
+  bl.addColorStop(0, `rgba(${COLORS.glowWarm},0.55)`);
+  bl.addColorStop(0.18, `rgba(${COLORS.glowWarm},0.25)`);
+  bl.addColorStop(0.5, `rgba(${COLORS.glowWarm},0.06)`);
+  bl.addColorStop(1, `rgba(${COLORS.glowWarm},0)`);
+  g.fillStyle = bl; g.fillRect(0, 0, W, HORIZON);
+
+  // --- Soft volumetric light rays fanning upward
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 9; i++) {
+    const ang = -Math.PI / 2 + (i - 4) * 0.2 + Math.sin(i * 12.9) * 0.05;
+    const len = H * 0.75, spread = 0.035 + 0.02 * Math.abs(Math.sin(i * 3.1));
+    const rg = g.createRadialGradient(lx, ly, 0, lx, ly, len);
+    rg.addColorStop(0, 'rgba(255,214,160,0.10)');
+    rg.addColorStop(1, 'rgba(255,214,160,0)');
+    g.fillStyle = rg;
+    g.beginPath();
+    g.moveTo(lx, ly);
+    g.lineTo(lx + Math.cos(ang - spread) * len, ly + Math.sin(ang - spread) * len);
+    g.lineTo(lx + Math.cos(ang + spread) * len, ly + Math.sin(ang + spread) * len);
+    g.closePath(); g.fill();
+  }
+  g.restore();
+
+  // --- Distant hills (lower in the middle so the glow stays visible)
+  [[0.05, '#1d1a33', 1.3], [0.028, '#151429', 4.1]].forEach(([hgt, col, seed]) => {
+    g.fillStyle = col;
+    g.beginPath(); g.moveTo(0, HORIZON);
+    for (let x = 0; x <= W + 1; x += W / 60) {
+      const edge = 0.3 + 0.7 * Math.abs(x / W - 0.5) * 2;
+      const y = HORIZON - H * hgt * edge *
+        (0.45 + 0.35 * Math.sin(x / W * 6 + seed) + 0.2 * Math.sin(x / W * 17 + seed * 2));
+      g.lineTo(x, y);
+    }
+    g.lineTo(W, HORIZON); g.closePath(); g.fill();
+  });
+
+  // --- Polished floor
+  const fl = g.createLinearGradient(0, HORIZON, 0, H);
+  fl.addColorStop(0, COLORS.floorTop);
+  fl.addColorStop(0.3, COLORS.floorMid);
+  fl.addColorStop(1, COLORS.floorBottom);
+  g.fillStyle = fl; g.fillRect(0, HORIZON, W, H - HORIZON);
+
+  // Glow reflected on the floor
+  g.save();
+  g.translate(CX, HORIZON); g.scale(1, 0.22);
+  const fg = g.createRadialGradient(0, 0, 0, 0, 0, W * 0.55);
+  fg.addColorStop(0, 'rgba(255,200,140,0.42)');
+  fg.addColorStop(0.4, 'rgba(255,190,130,0.12)');
+  fg.addColorStop(1, 'rgba(255,190,130,0)');
+  g.fillStyle = fg; g.fillRect(-W, 0, W * 2, (H - HORIZON) / 0.22);
+  g.restore();
+
+  // Moon streak on the floor
+  g.save();
+  g.translate(mx, HORIZON + (H - HORIZON) * 0.35); g.scale(0.15, 1);
+  const ms = g.createRadialGradient(0, 0, 0, 0, 0, (H - HORIZON) * 0.6);
+  ms.addColorStop(0, 'rgba(200,215,250,0.10)');
+  ms.addColorStop(1, 'rgba(200,215,250,0)');
+  g.fillStyle = ms; g.fillRect(-W, -H, W * 2, H * 2);
+  g.restore();
+
+  // Faint perspective floor boards
+  g.strokeStyle = 'rgba(255,230,200,0.035)';
+  g.lineWidth = 1 * DPR;
+  for (let i = -16; i <= 16; i++) {
+    g.beginPath(); g.moveTo(CX + i * W * 0.025, HORIZON); g.lineTo(CX + i * W * 0.22, H); g.stroke();
+  }
+  for (let k = 1; k < 14; k++) {
+    const y = HORIZON + (H - HORIZON) * Math.pow(k / 14, 2.2);
+    g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke();
+  }
+  // Bright horizon line
+  g.fillStyle = 'rgba(255,225,180,0.25)';
+  g.fillRect(0, HORIZON - DPR, W, 1.5 * DPR);
+}
+
+// --- Twinkling stars
+let stars = [];
+function buildStars() {
+  stars = [];
+  const n = Math.min(260, Math.floor(W * H / (9000 * DPR * DPR)));
+  for (let i = 0; i < n; i++) {
+    stars.push({
+      x: Math.random() * W,
+      y: Math.pow(Math.random(), 1.4) * HORIZON * 0.7,
+      r: (Math.random() * 0.9 + 0.4) * DPR,
+      ph: Math.random() * 6.283,
+      sp: 0.5 + Math.random() * 2
+    });
+  }
+}
+function drawStars(t) {
+  ctx.fillStyle = '#ffffff';
+  for (const s of stars) {
+    ctx.globalAlpha = (0.25 + 0.55 * (0.5 + 0.5 * Math.sin(t * s.sp + s.ph))) * (1 - s.y / (HORIZON * 0.75));
+    ctx.fillRect(s.x, s.y, s.r, s.r);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// --- Bokeh sprites (soft discs pre-rendered once for speed)
+function makeSprite(r, g, b) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  const gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, `rgba(${r},${g},${b},0.85)`);
+  gr.addColorStop(0.55, `rgba(${r},${g},${b},0.55)`);
+  gr.addColorStop(0.8, `rgba(${r},${g},${b},0.22)`);
+  gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  x.fillStyle = gr; x.fillRect(0, 0, 64, 64);
+  return c;
+}
+const SPRITES = [makeSprite(255, 206, 140), makeSprite(190, 215, 255), makeSprite(255, 176, 196)];
+
+const bokeh = [];
+function newBokeh(init) {
+  return {
+    x: Math.random(), y: init ? Math.random() * 0.9 : 1.05,
+    r: 0.006 + Math.random() * 0.028,
+    vy: 0.004 + Math.random() * 0.01, vx: (Math.random() - 0.5) * 0.006,
+    a: 0.07 + Math.random() * 0.2, ph: Math.random() * 6.283,
+    s: Math.floor(Math.random() * 3), fg: Math.random() < 0.12
+  };
+}
+for (let i = 0; i < BOKEH_COUNT; i++) bokeh.push(newBokeh(true));
+
+function updateBokeh(dt, t) {
+  for (let i = 0; i < bokeh.length; i++) {
+    const b = bokeh[i];
+    b.y -= b.vy * dt;
+    b.x += (b.vx + Math.sin(t * 0.35 + b.ph) * 0.003) * dt;
+    if (b.y < -0.08 || b.x < -0.1 || b.x > 1.1) bokeh[i] = newBokeh(false);
+  }
+}
+function drawBokeh(foreground, t) {
+  const m = Math.min(W, H);
+  for (const b of bokeh) {
+    if (b.fg !== foreground) continue;
+    const r = b.r * m * (foreground ? 2.4 : 1);
+    ctx.globalAlpha = b.a * (0.65 + 0.35 * Math.sin(t * 0.8 + b.ph)) * (foreground ? 0.4 : 1);
+    ctx.drawImage(SPRITES[b.s], b.x * W - r, b.y * H - r, r * 2, r * 2);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// --- Small glowing motes that gather around the couple
+const motes = [];
+function updateMotes(t, dt) {
+  const rate = t > 17 ? 10 : 2.5;
+  if (motes.length < 70 && Math.random() < rate * dt) {
+    const c = (man.x + woman.x) / 2;
+    motes.push({
+      x: c + (Math.random() - 0.5) * (t > 17 ? 110 : 240),
+      y: 20 + Math.random() * 170,
+      vx: (Math.random() - 0.5) * 4, vy: 4 + Math.random() * 7,
+      life: 0, max: 4 + Math.random() * 4,
+      r: 0.8 + Math.random() * 1.8, ph: Math.random() * 6.283
+    });
+  }
+  for (let i = motes.length - 1; i >= 0; i--) {
+    const m = motes[i];
+    m.life += dt;
+    m.x += (m.vx + Math.sin(t * 0.9 + m.ph) * 3) * dt;
+    m.y += m.vy * dt;
+    if (m.life > m.max) motes.splice(i, 1);
+  }
+}
+function drawMotes() {
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const m of motes) {
+    const r = m.r * S * 3.2;
+    ctx.globalAlpha = Math.sin(Math.PI * m.life / m.max) * 0.7;
+    ctx.drawImage(SPRITES[0], CX + m.x * S - r, FLOOR - m.y * S - r, r * 2, r * 2);
+  }
+  ctx.restore();
+}
+
+/* =====================================================================
+   Math helpers & easing curves
+   ===================================================================== */
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const easeInOutSine = k => -(Math.cos(Math.PI * k) - 1) / 2;
+const easeInOutCubic = k => k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+const seg = (t, a, b) => clamp((t - a) / (b - a), 0, 1);            // 0..1 progress between a and b
+const ramp = (t, a, b, fn = easeInOutSine) => fn(seg(t, a, b));     // eased progress
+const bump = (t, a, b, c, d) => ramp(t, a, b) * (1 - ramp(t, c, d)); // rise then fall
+const mixP = (p, q, k) => ({ x: lerp(p.x, q.x, k), y: lerp(p.y, q.y, k) });
+const lerpL = (a, b, k) => ({ x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k) });
+
+/* =====================================================================
+   3. CHARACTER RIGGING & OUTFITS
+   Coordinates: each figure has a "local" space where x points the way
+   the figure faces and y points UP from the floor (in world units).
+   fig.f squeezes/mirrors x so a figure can face left, right, or turn.
+   ===================================================================== */
+function makeFigure(o) {
+  const k = o.scale;
+  return {
+    k,
+    dims: {
+      thigh: 47 * k, shin: 45 * k, ankleH: o.ankleH * k, footLen: o.footLen * k,
+      torso: 54 * k, neck: 9 * k, headR: 11.5 * k * (o.head || 1),
+      upper: 31 * k, fore: 28 * k, hand: 8 * k
+    },
+    x: 0, rawX: 0, heading: 0, f: 1, vel: 0, omega: 0,
+    feet: [{ x: 0, lift: 0, step: null }, { x: 0, lift: 0, step: null }],
+    restOff: o.restOff.map(v => v * k),   // resting foot positions (front, back)
+    j: {},                                 // joints, rebuilt every frame
+    skirt: { sway: 0, sv: 0, flare: 0, fv: 0, ph: 0 },
+    hair: { sway: 0, sv: 0, prev: null },
+    glint: 0.3, shade: {}, rim: { dx: 0, dy: 0, blur: 0 }
+  };
+}
+// Proportions: change "scale" to make a figure taller/shorter
+const man   = makeFigure({ scale: 1.0,  ankleH: 6, footLen: 25, restOff: [5, -6] });
+const woman = makeFigure({ scale: 0.91, ankleH: 9, footLen: 21, restOff: [3, -4], head: 1.04 });
+
+// Visible facing factor: +1 = facing right, -1 = facing left. Never fully
+// collapses to zero so a turning body keeps believable volume.
+function dispF(c) { const s = c >= 0 ? 1 : -1; return s * (0.32 + 0.68 * Math.abs(c)); }
+
+function toScreen(fig, lx, ly) { return { x: CX + (fig.x + lx * fig.f) * S, y: FLOOR - ly * S }; }
+function toWorld(fig, lx, ly)  { return { x: fig.x + lx * fig.f, y: ly }; }
+function toLocal(fig, w)       { return { x: (w.x - fig.x) / fig.f, y: w.y }; }
+
+// Two-bone inverse kinematics (thigh+shin or upper arm+forearm)
+function ik2(ax, ay, tx, ty, l1, l2, bend) {
+  const dx = tx - ax, dy = ty - ay;
+  const d = clamp(Math.hypot(dx, dy), Math.abs(l1 - l2) + 0.01, (l1 + l2) * 0.999);
+  const base = Math.atan2(dy, dx);
+  const a = Math.acos(clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1));
+  const ang = base + bend * a;
+  return {
+    mid: { x: ax + Math.cos(ang) * l1, y: ay + Math.sin(ang) * l1 },
+    end: { x: ax + Math.cos(base) * d, y: ay + Math.sin(base) * d }
+  };
+}
+
+// Procedural footwork: a foot steps whenever the body drifts away from it
+function updateFeet(fig, dt, opt) {
+  const sgn = fig.f >= 0 ? 1 : -1;
+  let stepping = false;
+  for (const ft of fig.feet) {
+    if (!ft.step) continue;
+    stepping = true;
+    ft.step.p += dt / ft.step.dur;
+    const k = clamp(ft.step.p, 0, 1);
+    ft.x = lerp(ft.step.from, ft.step.to, easeInOutSine(k));
+    ft.lift = Math.sin(Math.PI * k) * ft.step.h;
+    if (ft.step.p >= 1) { ft.step = null; ft.lift = 0; }
+  }
+  if (stepping) return;
+  let best = -1, bestErr = opt.thr;
+  fig.feet.forEach((ft, i) => {
+    const err = Math.abs(ft.x - (fig.x + fig.restOff[i] * sgn));
+    if (err > bestErr) { bestErr = err; best = i; }
+  });
+  if (best >= 0) {
+    const ft = fig.feet[best];
+    const to = fig.x + fig.restOff[best] * sgn + clamp(fig.vel * opt.dur * 0.85, -22, 22);
+    ft.step = { from: ft.x, to, p: 0, dur: opt.dur, h: opt.lift * clamp(Math.abs(to - ft.x) / 14, 0.4, 1) };
+  }
+}
+
+// Build spine, head and legs from a pose
+function buildBody(fig, p) {
+  const d = fig.dims, j = fig.j;
+  const L = (d.thigh + d.shin) * 0.998;
+  let hipH = d.ankleH + (d.thigh + d.shin) * 0.975 + p.bob;
+  const fl = fig.feet.map(ft => ({ x: (ft.x - fig.x) / fig.f, lift: ft.lift }));
+  // Hips drop naturally when the planted feet are spread apart
+  for (const ft of fl) {
+    if (ft.lift < 0.3) hipH = Math.min(hipH, d.ankleH + Math.sqrt(Math.max(L * L - ft.x * ft.x, 0)));
+  }
+  j.hip = { x: 0, y: hipH };
+  const lean = p.lean;
+  j.dir = { x: Math.sin(lean), y: Math.cos(lean) };   // up the spine
+  j.n = { x: Math.cos(lean), y: -Math.sin(lean) };    // forward, perpendicular to spine
+  j.neckBase = { x: j.dir.x * d.torso, y: hipH + j.dir.y * d.torso };
+  j.shoulder = { x: j.dir.x * d.torso * 0.9, y: hipH + j.dir.y * d.torso * 0.9 + p.breath * 0.35 * fig.k };
+  const ha = lean + p.tilt;
+  j.headAng = ha;
+  const hd = { x: Math.sin(ha), y: Math.cos(ha) }, hn = { x: Math.cos(ha), y: -Math.sin(ha) };
+  j.neckTop = { x: j.neckBase.x + hd.x * d.neck, y: j.neckBase.y + hd.y * d.neck };
+  j.head = {
+    x: j.neckTop.x + hd.x * d.headR * 0.8 + hn.x * d.headR * 0.12,
+    y: j.neckTop.y + hd.y * d.headR * 0.8 + hn.y * d.headR * 0.12
+  };
+  j.legs = fl.map((ft, i) => {
+    const hp = { x: (i === 1 ? -1.5 : 0.5) * fig.k, y: hipH };
+    const r = ik2(hp.x, hp.y, ft.x, d.ankleH + ft.lift, d.thigh, d.shin, 1);
+    return { hip: hp, knee: r.mid, ankle: r.end, lift: ft.lift };
+  });
+}
+
+// Arms reach toward WORLD targets using IK
+function buildArms(fig, tNear, tFar) {
+  const d = fig.dims, j = fig.j;
+  const mk = (tw, off, dy) => {
+    const s = { x: j.shoulder.x + off * fig.k, y: j.shoulder.y + dy * fig.k };
+    const tl = toLocal(fig, tw);
+    const r = ik2(s.x, s.y, tl.x, tl.y, d.upper, d.fore, -1);
+    const ang = Math.atan2(r.end.y - r.mid.y, r.end.x - r.mid.x) - 0.15;
+    return { sh: s, elbow: r.mid, wrist: r.end,
+             hand: { x: r.end.x + Math.cos(ang) * d.hand, y: r.end.y + Math.sin(ang) * d.hand } };
+  };
+  j.near = mk(tNear, 0.6, 0);
+  j.far = mk(tFar, -1.6, 0.6);
+}
+
+function restWorld(fig, off) {
+  const j = fig.j, d = fig.dims;
+  return toWorld(fig, j.shoulder.x + (off + 2) * fig.k, j.shoulder.y - (d.upper + d.fore) * 0.95);
+}
+function gripWorld(fig, arm) {
+  return toWorld(fig, (arm.wrist.x + arm.hand.x) / 2, (arm.wrist.y + arm.hand.y) / 2);
+}
+
+// A point on the torso: s = fraction up the spine, o = offset forward(+)/back(-)
+function tp(fig, s, o) {
+  const j = fig.j, T = fig.dims.torso, af = Math.abs(fig.f), wf = Math.max(af, 0.6) / af;
+  return { x: j.dir.x * T * s + j.n.x * o * fig.k * wf, y: j.hip.y + j.dir.y * T * s + j.n.y * o * fig.k };
+}
+function torsoPts(fig, spec) {
+  const back = spec.map(([s, , b]) => tp(fig, s, -b));
+  const front = spec.slice().reverse().map(([s, f]) => tp(fig, s, f));
+  return back.concat(front);
+}
+
+// Head-shaped points ([x, y] in head radii) rotated with the head; optional hair sway
+function headPts(fig, arr, sway) {
+  const j = fig.j, r = fig.dims.headR, a = j.headAng, ca = Math.cos(a), sa = Math.sin(a), c = j.head;
+  const af = Math.abs(fig.f), wf = Math.max(af, 0.82) / af;
+  return arr.map(([hx, hy]) => {
+    let X = hx * r, Y = hy * r;
+    if (sway) {
+      const w = clamp((-hy - 0.05) / 0.95, 0, 1);
+      X += sway * r * w;
+      Y += Math.abs(sway) * r * 0.08 * w;
+    }
+    const dx = X * ca + Y * sa, dy = -X * sa + Y * ca;
+    return { x: c.x + dx * wf, y: c.y + dy };
+  });
+}
+
+// ---- Body shape tables (s along spine, front width, back width)
+const MAN_TORSO = [[-0.17, 13, 12.5], [0.05, 12, 11.6], [0.3, 10.6, 10.2], [0.55, 12.6, 10.6],
+                   [0.75, 14, 11.6], [0.9, 11.2, 12.6], [0.98, 6.5, 9.2], [1.02, 3.6, 4.2]];
+const WOMAN_TORSO = [[-0.12, 10, 11.2], [0.15, 8.6, 9.6], [0.38, 7.2, 7.4], [0.6, 11.4, 7.6],
+                     [0.74, 10.4, 8], [0.9, 6.2, 8.6], [0.97, 4.6, 7], [1.02, 3, 3.6]];
+const WOMAN_BODICE = [[0.1, 8.9, 9.9], [0.38, 7.5, 7.7], [0.6, 11.8, 7.9], [0.73, 10.9, 8.3], [0.8, 6, 8.6]];
+
+// ---- Face profiles (forehead, nose, lips, chin) in head radii
+const MAN_FACE = [[-0.15, 1.0], [0.45, 0.92], [0.82, 0.6], [0.92, 0.32], [0.88, 0.18], [1.18, -0.12],
+  [0.98, -0.24], [1.0, -0.36], [0.93, -0.44], [0.98, -0.52], [0.88, -0.62], [0.92, -0.8], [0.7, -0.98],
+  [0.35, -1.0], [0.1, -0.82], [-0.2, -0.7], [-0.75, -0.55], [-1.0, -0.1], [-0.95, 0.45], [-0.6, 0.88]];
+const WOMAN_FACE = [[-0.15, 1.0], [0.42, 0.93], [0.8, 0.62], [0.9, 0.3], [0.86, 0.18], [1.1, -0.1],
+  [0.95, -0.22], [1.0, -0.33], [0.92, -0.42], [1.0, -0.5], [0.87, -0.6], [0.86, -0.78], [0.62, -0.95],
+  [0.3, -0.96], [0.08, -0.8], [-0.2, -0.68], [-0.75, -0.52], [-1.0, -0.1], [-0.95, 0.45], [-0.6, 0.88]];
+
+// ---- Hair shapes
+const MAN_HAIR = [[0.72, 0.74], [0.8, 0.95], [0.6, 1.2], [0.1, 1.24], [-0.45, 1.14], [-0.88, 0.86],
+  [-1.06, 0.36], [-1.02, -0.12], [-0.86, -0.42], [-0.6, -0.3], [-0.42, 0.1], [-0.12, 0.18],
+  [0.12, 0.05], [0.18, 0.42], [0.46, 0.6]];
+// Textured bob with side part: volume over the forehead, jagged layered ends at the jaw
+const WOMAN_HAIR = [[0.74, 0.7], [0.88, 0.88], [0.62, 1.14], [0.2, 1.27], [-0.35, 1.22], [-0.85, 0.98],
+  [-1.12, 0.52], [-1.18, -0.05], [-1.12, -0.55], [-1.0, -0.92], [-0.82, -0.82], [-0.68, -1.02],
+  [-0.48, -0.86], [-0.3, -1.04], [-0.1, -0.88], [0.08, -1.0], [0.22, -0.82], [0.36, -0.9],
+  [0.3, -0.55], [0.16, -0.2], [0.22, 0.22], [0.46, 0.5]];
+
+// ---- Forehead-kiss contact points (in head radii): his lips, her forehead
+const KISS = { manLips: [1.0, -0.44], womanForehead: [0.84, 0.5] };
+function headPointWorld(fig, pt) {
+  const p = headPts(fig, [pt])[0];
+  return toWorld(fig, p.x, p.y);
+}
+
+// ---- Drawing primitives
+let RIM = { dx: 0, dy: 0, blur: 0 };
+let REFLECT = false; // true while drawing into the reflection buffer (no glow, cheaper)
+
+function smoothPath(sp) { // closed smooth curve through screen points
+  const p = new Path2D(), n = sp.length;
+  const m0 = { x: (sp[n - 1].x + sp[0].x) / 2, y: (sp[n - 1].y + sp[0].y) / 2 };
+  p.moveTo(m0.x, m0.y);
+  for (let i = 0; i < n; i++) {
+    const a = sp[i], b = sp[(i + 1) % n];
+    p.quadraticCurveTo(a.x, a.y, (a.x + b.x) / 2, (a.y + b.y) / 2);
+  }
+  p.closePath();
+  return p;
+}
+function localPath(fig, pts) { return smoothPath(pts.map(p => toScreen(fig, p.x, p.y))); }
+
+function limbPath(a, b, w1, w2) { // tapered capsule between two screen points
+  const ang = Math.atan2(b.y - a.y, b.x - a.x), p = new Path2D();
+  p.arc(a.x, a.y, w1 / 2, ang + Math.PI / 2, ang + Math.PI * 1.5);
+  p.arc(b.x, b.y, w2 / 2, ang - Math.PI / 2, ang + Math.PI / 2);
+  p.closePath();
+  return p;
+}
+
+// Fill a shape; first a bright copy nudged toward the light = rim light
+function paint(path, fill, rim) {
+  if (!REFLECT && rim) {
+    ctx.save();
+    ctx.translate(RIM.dx, RIM.dy);
+    ctx.fillStyle = rim;
+    ctx.shadowColor = rim;
+    ctx.shadowBlur = RIM.blur;
+    ctx.fill(path);
+    ctx.restore();
+  }
+  ctx.fillStyle = fill;
+  ctx.fill(path);
+}
+
+// Per-figure rim direction + soft inner shading gradients
+function setupShading(fig) {
+  const c = toScreen(fig, fig.j.shoulder.x * 0.5, fig.j.hip.y + fig.dims.torso * 0.5);
+  let vx = CX - c.x, vy = (HORIZON - H * 0.04) - c.y;
+  const len = Math.hypot(vx, vy) || 1; vx /= len; vy /= len;
+  let nx = vx * 0.8, ny = vy * 0.8 - 0.55;
+  const l2 = Math.hypot(nx, ny) || 1; nx /= l2; ny /= l2;
+  const rw = Math.max(1.2 * DPR, S * 1.0);
+  fig.rim = { dx: nx * rw, dy: ny * rw, blur: 3.5 * DPR };
+  const sx = vx >= 0 ? 1 : -1, R = 24 * S * fig.k;
+  const mk = (dark, lit) => {
+    const g = ctx.createLinearGradient(c.x - sx * R, 0, c.x + sx * R, 0);
+    g.addColorStop(0, dark); g.addColorStop(0.55, dark); g.addColorStop(1, lit);
+    return g;
+  };
+  if (fig === man) {
+    fig.shade = { suit: mk('#07080e', '#20263a'), skin: mk('#140e10', '#47302a'), shoe: mk('#030305', '#2a3044') };
+  } else {
+    fig.shade = { skin: mk('#1a1113', '#57392d'), dress: mk('#3a6680', COLORS.dress),
+                  hair: mk('#24150f', '#5e3a2b'), shoe: mk('#060507', '#3b3340') };
+  }
+}
+
+// ---- Shared head drawing (profile + eye catch-light)
+function drawHead(fig, face, eye) {
+  paint(localPath(fig, headPts(fig, face)), fig.shade.skin, COLORS.skinRim);
+  if (REFLECT || fig.glint <= 0.01) return;
+  const e = headPts(fig, [eye])[0], sp = toScreen(fig, e.x, e.y), r = fig.dims.headR * S;
+  const af = Math.abs(fig.f), wf = Math.max(af, 0.82) / af;
+  ctx.save();
+  ctx.globalAlpha = fig.glint;
+  ctx.fillStyle = '#ffeed7';
+  ctx.beginPath();
+  ctx.ellipse(sp.x, sp.y, Math.max(0.6 * DPR, r * 0.09 * af * wf), Math.max(0.4 * DPR, r * 0.04),
+              fig.j.headAng * (fig.f >= 0 ? 1 : -1), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// ---- THE MAN: black tailored suit
+function drawSuitArm(fig, arm) {
+  const sh = fig.shade, P = p => toScreen(fig, p.x, p.y);
+  paint(limbPath(P(arm.wrist), P(arm.hand), 6.2 * S, 4 * S), sh.skin, COLORS.skinRim);                     // hand
+  paint(limbPath(P(lerpL(arm.elbow, arm.wrist, 0.82)), P(lerpL(arm.elbow, arm.wrist, 1.03)), 7.8 * S, 7.2 * S),
+        COLORS.shirt, null);                                                                                  // shirt cuff
+  paint(limbPath(P(arm.sh), P(arm.elbow), 12.5 * S, 10.2 * S), sh.suit, COLORS.suitRim);                    // sleeve upper
+  paint(limbPath(P(arm.elbow), P(lerpL(arm.elbow, arm.wrist, 0.9)), 10.2 * S, 8.6 * S), sh.suit, COLORS.suitRim);
+}
+function drawManShoe(fig, leg) {
+  const d = fig.dims, a = leg.ankle, lift = leg.lift;
+  const heel = { x: a.x - 4.5, y: Math.max(0, a.y - d.ankleH * 0.95) };
+  const toe = { x: a.x + d.footLen - 4.5, y: Math.max(0, a.y - d.ankleH - lift * 0.45) };
+  const pts = [heel, { x: heel.x - 0.6, y: heel.y + 4.6 }, { x: a.x + 0.5, y: a.y + 2.2 },
+    { x: a.x + 8, y: Math.max(a.y - 1.2, toe.y + 4) }, { x: toe.x - 4, y: toe.y + 4 },
+    { x: toe.x + 0.6, y: toe.y + 1.8 }, toe, { x: (heel.x + toe.x) / 2, y: Math.min(heel.y, toe.y) + 0.2 }];
+  paint(localPath(fig, pts), fig.shade.shoe, COLORS.shoeRim);
+  if (!REFLECT) { // polished-leather gloss
+    const g1 = toScreen(fig, toe.x - 6, toe.y + 3.6), g2 = toScreen(fig, toe.x - 1.5, toe.y + 2.6);
+    ctx.strokeStyle = 'rgba(210,220,245,0.35)'; ctx.lineWidth = DPR;
+    ctx.beginPath(); ctx.moveTo(g1.x, g1.y); ctx.lineTo(g2.x, g2.y); ctx.stroke();
+  }
+}
+function drawManLeg(fig, leg) {
+  const sh = fig.shade, P = p => toScreen(fig, p.x, p.y);
+  drawManShoe(fig, leg);
+  paint(limbPath(P(leg.knee), P(leg.ankle), 12 * S, 10.4 * S), sh.suit, COLORS.suitRim);
+  paint(limbPath(P(leg.hip), P(leg.knee), 16 * S, 12.4 * S), sh.suit, COLORS.suitRim);
+}
+function drawMan(layer) {
+  const fig = man, j = fig.j, sh = fig.shade, P = p => toScreen(fig, p.x, p.y);
+  RIM = fig.rim;
+  if (layer === 'back')  { drawSuitArm(fig, j.far); drawManLeg(fig, j.legs[1]); return; }
+  if (layer === 'front') { drawSuitArm(fig, j.near); return; }
+
+  drawManLeg(fig, j.legs[0]);
+  paint(limbPath(P(j.neckBase), P(j.neckTop), 9 * S, 8 * S), sh.skin, COLORS.skinRim);   // neck
+  paint(localPath(fig, torsoPts(fig, MAN_TORSO)), sh.suit, COLORS.suitRim);               // structured jacket
+  // Shirt front & collar
+  paint(localPath(fig, [tp(fig, 1.03, 2.4), tp(fig, 1.0, 6.8), tp(fig, 0.64, 13.4), tp(fig, 0.7, 11.2), tp(fig, 0.95, 4.2)]),
+        COLORS.shirt, null);
+  if (!REFLECT) { // lapel edge
+    const a = [tp(fig, 0.99, 5.8), tp(fig, 0.62, 12.8), tp(fig, 0.44, 11.0)].map(p => P(p));
+    ctx.strokeStyle = 'rgba(205,210,230,0.32)'; ctx.lineWidth = DPR;
+    ctx.beginPath(); ctx.moveTo(a[0].x, a[0].y); ctx.quadraticCurveTo(a[1].x, a[1].y, a[2].x, a[2].y); ctx.stroke();
+  }
+  // Light-blue pocket square (matches her dress)
+  paint(localPath(fig, [tp(fig, 0.74, 9.6), tp(fig, 0.8, 10.4), tp(fig, 0.74, 11.6)]), 'rgba(189,224,254,0.75)', null);
+
+  drawHead(fig, MAN_FACE, [0.62, 0.17]);
+  // Neatly styled dark hair
+  paint(localPath(fig, headPts(fig, MAN_HAIR)), COLORS.manHair, COLORS.manHairRim);
+  if (!REFLECT) {
+    ctx.strokeStyle = 'rgba(160,170,200,0.22)'; ctx.lineWidth = 0.8 * DPR;
+    [[[0.62, 1.08], [0.0, 1.22], [-0.72, 0.92]], [[0.55, 0.95], [-0.1, 1.06], [-0.82, 0.68]]].forEach(c => {
+      const q = headPts(fig, c).map(P);
+      ctx.beginPath(); ctx.moveTo(q[0].x, q[0].y); ctx.quadraticCurveTo(q[1].x, q[1].y, q[2].x, q[2].y); ctx.stroke();
+    });
+  }
+}
+
+// ---- THE WOMAN: flowing light-blue dress, textured dark-brown bob
+function drawBareArm(fig, arm) {
+  const sh = fig.shade, k = fig.k, P = p => toScreen(fig, p.x, p.y);
+  paint(limbPath(P(arm.wrist), P(arm.hand), 4.8 * S * k, 2.8 * S * k), sh.skin, COLORS.skinRim);
+  paint(limbPath(P(arm.elbow), P(arm.wrist), 5.6 * S * k, 3.9 * S * k), sh.skin, COLORS.skinRim);
+  paint(limbPath(P(arm.sh), P(arm.elbow), 7.6 * S * k, 5.6 * S * k), sh.skin, COLORS.skinRim);
+  // sheer cap sleeve
+  paint(limbPath(P(arm.sh), P(lerpL(arm.sh, arm.elbow, 0.24)), 8.8 * S * k, 7.6 * S * k), 'rgba(142,202,230,0.8)', null);
+}
+function drawWomanLeg(fig, leg) {
+  const sh = fig.shade, k = fig.k, d = fig.dims, a = leg.ankle, P = p => toScreen(fig, p.x, p.y);
+  // Heeled shoe
+  const toe = { x: a.x + d.footLen - 3.5, y: Math.max(0, a.y - d.ankleH - leg.lift * 0.4) };
+  const heelY = a.y - d.ankleH * 0.42;
+  const pts = [{ x: a.x - 3.6, y: heelY }, { x: a.x - 3.2, y: a.y + 0.8 }, { x: a.x + 2.6, y: a.y - 1.6 },
+    { x: toe.x - 3.5, y: toe.y + 2.6 }, { x: toe.x + 0.4, y: toe.y + 1.2 }, toe,
+    { x: toe.x - 6, y: toe.y + 0.1 }, { x: a.x + 1, y: heelY - 0.4 }];
+  paint(localPath(fig, pts), sh.shoe, COLORS.shoeRim);
+  paint(limbPath(P({ x: a.x - 3.4, y: heelY }), P({ x: a.x - 3.0, y: Math.max(0, heelY - d.ankleH * 0.58) }),
+        1.9 * S, 1.2 * S), sh.shoe, null);
+  paint(limbPath(P(leg.knee), P(a), 8.2 * S * k, 4.8 * S * k), sh.skin, COLORS.skinRim);
+  paint(limbPath(P(leg.hip), P(leg.knee), 12 * S * k, 8.4 * S * k), sh.skin, COLORS.skinRim);
+}
+
+function skirtPath(a, b, pts) {
+  const p = new Path2D(), L = pts[0], R = pts[pts.length - 1];
+  p.moveTo(a.x, a.y);
+  p.quadraticCurveTo(lerp(a.x, L.x, 0.8), lerp(a.y, L.y, 0.55), L.x, L.y);
+  for (let i = 1; i < pts.length; i++) {
+    p.quadraticCurveTo(pts[i - 1].x, pts[i - 1].y, (pts[i - 1].x + pts[i].x) / 2, (pts[i - 1].y + pts[i].y) / 2);
+  }
+  p.lineTo(R.x, R.y);
+  p.quadraticCurveTo(lerp(b.x, R.x, 0.8), lerp(b.y, R.y, 0.55), b.x, b.y);
+  p.closePath();
+  return p;
+}
+function drawSkirt(fig) {
+  const sk = fig.skirt, k = fig.k, fl = Math.max(0, sk.flare);
+  const wf = tp(fig, 0.36, 7.6), wb = tp(fig, 0.36, -7.8);
+  let a = toScreen(fig, wf.x, wf.y), b = toScreen(fig, wb.x, wb.y);
+  if (a.x > b.x) { const tmp = a; a = b; b = tmp; }
+  const hemC = CX + (fig.x + sk.sway) * S;
+
+  const grad = ctx.createLinearGradient(0, a.y, 0, FLOOR);
+  grad.addColorStop(0, '#41728d'); grad.addColorStop(0.5, '#6aa5c4'); grad.addColorStop(1, '#93cde8');
+  // Three layers: opaque skirt + two translucent chiffon overlays
+  const layers = [
+    { w: 1.0,  h: 0,    ph: 0,   fill: grad, rim: COLORS.dressRim },
+    { w: 1.07, h: -2.4, ph: 1.9, fill: 'rgba(189,224,254,0.24)', rim: null },
+    { w: 1.14, h: -3.8, ph: 3.7, fill: 'rgba(142,202,230,0.17)', rim: null }
+  ];
+  let basePts = null;
+  for (const Ly of layers) {
+    const hw = (19 + fl * 30) * S * k * Ly.w;
+    const hemY = FLOOR - (14 + fl * 20 + Ly.h) * S;
+    const pts = [];
+    for (let i = 0; i <= 16; i++) {
+      const u = -1 + i / 8;
+      pts.push({
+        x: hemC + u * hw + Math.sin(sk.ph * 1.3 + u * 3 + Ly.ph) * fl * 2.2 * S,
+        y: hemY + (1 - u * u) * (1.6 + fl * 6) * S + Math.sin(sk.ph * 2 + u * 5.5 + Ly.ph) * (0.7 + fl * 3.2) * S
+      });
+    }
+    if (!basePts) basePts = pts;
+    paint(skirtPath(a, b, pts), Ly.fill, Ly.rim);
+  }
+  // Fabric folds (shadow + highlight lines)
+  ctx.save(); ctx.lineCap = 'round';
+  [-0.62, -0.28, 0.06, 0.4, 0.72].forEach((u, i) => {
+    const h = basePts[Math.round((u + 1) * 8)];
+    const top = { x: lerp(a.x, b.x, (u + 1) / 2), y: lerp(a.y, b.y, (u + 1) / 2) };
+    const c = { x: lerp(top.x, h.x, 0.7), y: lerp(top.y, h.y, 0.5) };
+    ctx.strokeStyle = i % 2 ? 'rgba(214,240,255,0.2)' : 'rgba(22,52,78,0.32)';
+    ctx.lineWidth = (1 + fl) * DPR;
+    ctx.beginPath(); ctx.moveTo(top.x, top.y + 2 * S); ctx.quadraticCurveTo(c.x, c.y, h.x, h.y - 1.5 * S); ctx.stroke();
+  });
+  ctx.restore();
+}
+function drawWomanHair(fig) {
+  const sw = fig.hair.sway, P = p => toScreen(fig, p.x, p.y);
+  paint(localPath(fig, headPts(fig, WOMAN_HAIR, sw)), fig.shade.hair, COLORS.womanHairRim);
+  if (REFLECT) return;
+  ctx.save(); ctx.lineCap = 'round';
+  // Textured layer strands running to the jagged ends
+  WOMAN_HAIR.filter(p => p[1] < -0.75).forEach((tip, i) => {
+    const q = headPts(fig, [[0.35 - i * 0.14, 1.12], [tip[0] * 0.7 - 0.15, 0.45], tip], sw).map(P);
+    ctx.strokeStyle = i % 2 ? 'rgba(106,65,48,0.55)' : 'rgba(170,108,72,0.35)';
+    ctx.lineWidth = (0.7 + (i % 3) * 0.25) * DPR;
+    ctx.beginPath(); ctx.moveTo(q[0].x, q[0].y); ctx.quadraticCurveTo(q[1].x, q[1].y, q[2].x, q[2].y); ctx.stroke();
+  });
+  // Side part with warm highlight across the swept volume
+  const pt = headPts(fig, [[0.12, 1.25], [0.58, 1.13], [0.88, 0.86]], sw).map(P);
+  ctx.strokeStyle = 'rgba(226,160,108,0.55)'; ctx.lineWidth = 1.1 * DPR;
+  ctx.beginPath(); ctx.moveTo(pt[0].x, pt[0].y); ctx.quadraticCurveTo(pt[1].x, pt[1].y, pt[2].x, pt[2].y); ctx.stroke();
+  ctx.restore();
+}
+function drawWoman(layer) {
+  const fig = woman, j = fig.j, sh = fig.shade, k = fig.k, P = p => toScreen(fig, p.x, p.y);
+  RIM = fig.rim;
+  if (layer === 'back')  { drawBareArm(fig, j.far); drawWomanLeg(fig, j.legs[1]); return; }
+  if (layer === 'front') { drawBareArm(fig, j.near); return; }
+
+  drawWomanLeg(fig, j.legs[0]);
+  paint(limbPath(P(j.neckBase), P(j.neckTop), 7.2 * S * k, 6.4 * S * k), sh.skin, COLORS.skinRim);
+  paint(localPath(fig, torsoPts(fig, WOMAN_TORSO)), sh.skin, COLORS.skinRim);
+  paint(localPath(fig, torsoPts(fig, WOMAN_BODICE)), sh.dress, COLORS.dressRim);
+  // thin straps
+  paint(limbPath(P(tp(fig, 0.79, 5.0)), P(tp(fig, 0.95, 1.5)), 1.6 * S, 1.3 * S), sh.dress, null);
+  paint(limbPath(P(tp(fig, 0.8, -7.6)), P(tp(fig, 0.95, -4)), 1.6 * S, 1.3 * S), sh.dress, null);
+  drawSkirt(fig);
+  // satin sash with a little bow and fluttering ribbon tail
+  paint(localPath(fig, [tp(fig, 0.33, -7.9), tp(fig, 0.33, 7.7), tp(fig, 0.41, 7.5), tp(fig, 0.41, -7.7)]),
+        'rgba(189,224,254,0.85)', null);
+  const knot = tp(fig, 0.37, -8.6);
+  const tail = { x: knot.x - 2 + fig.skirt.sway * 0.25 / fig.f, y: knot.y - 15 };
+  paint(limbPath(P(knot), P(tail), 2.6 * S * k, 1.0 * S * k), 'rgba(189,224,254,0.75)', null);
+
+  drawHead(fig, WOMAN_FACE, [0.6, 0.16]);
+  drawWomanHair(fig);
+}
+
+// Draw both dancers with proper overlap ordering
+function drawCharacters() {
+  setupShading(man);
+  setupShading(woman);
+  drawMan('back');  drawWoman('back');
+  drawMan('body');  drawWoman('body');
+  drawMan('front'); drawWoman('front');
+}
+
+/* =====================================================================
+   4. CHOREOGRAPHY TIMELINE  (all times in seconds)
+   Phase 1   0.0 – 2.5   facing each other, breathing
+   Phase 2   2.5 – 6.0   he walks forward, pauses, bows, extends his hand
+   Phase 3   6.0 – 8.5   she nods, steps closer, places her hand in his
+   Phase 4   8.5 – 18.0  waltz: glide, rise & fall, spin under his arm
+   Phase 5  18.0 – 21.6  slow to a stop, embrace, deep eye contact
+   Phase 5b 21.6 – end   he kisses her forehead; she closes her eyes (holds)
+   Positions are in world units: 0 = centre of the screen.
+   ===================================================================== */
+function choreograph(t) {
+  const breath = Math.sin(t * 2 * Math.PI / 4.2);
+  const u = t - 8.5;
+  const env = ramp(t, 8.5, 10.6) * (1 - ramp(t, 16.2, 18.8)); // dance intensity
+  const beat = 2 * Math.PI * Math.max(u, 0) / 1.5;            // 3/4 waltz bar = 1.5 s
+  const kK = ramp(t, 21.6, 23.2, easeInOutCubic);             // Phase 5b: forehead kiss (0 -> 1)
+
+  // Phases 1-3: individual positions
+  const manSolo = lerp(-95, -34, ramp(t, 2.5, 4.4));   // his walk
+  const womanSolo = lerp(95, 40, ramp(t, 6.4, 7.7));   // her steps closer
+  // Phases 4-5: travel together around a moving centre
+  const center = 3 + 58 * Math.sin(2 * Math.PI * Math.max(u, 0) / 7.6) * env;
+  const sep = 34 + 8 * bump(t, 12.4, 13.1, 15.3, 16.1) + 4 * ramp(t, 18.2, 20.2) - 1.5 * kK;
+  const kD = ramp(t, 8.5, 9.9);
+  const manX = lerp(manSolo, center - sep / 2, kD);
+  const womanX = lerp(womanSolo, center + sep / 2, kD);
+
+  // Man: lean (spine tilt) and head tilt
+  let mLean = 0.035 + 0.004 * breath;
+  mLean += 0.04 * bump(t, 2.5, 2.9, 4.1, 4.6);          // walking
+  mLean += 0.52 * ramp(t, 4.8, 5.7, easeInOutCubic);    // the bow
+  mLean -= 0.30 * ramp(t, 6.2, 7.1);                    // rise part-way, hand still offered
+  mLean -= 0.24 * ramp(t, 8.1, 9.0);                    // stand tall to dance
+  mLean += 0.025 * Math.sin(beat) * env;                // waltz sway
+  mLean += 0.045 * ramp(t, 18.4, 20.4);                 // lean in for the embrace
+  mLean += 0.02 * kK;                                   // lean a little more for the kiss
+  const mTilt = 0.06 + 0.22 * ramp(t, 4.8, 5.7) - 0.12 * ramp(t, 6.2, 7.1)
+              - 0.08 * ramp(t, 8.1, 9.0) + 0.06 * ramp(t, 18.4, 20.4)
+              + 0.08 * kK;                              // bow his head to her forehead
+
+  // Woman
+  let wLean = 0.02 + 0.004 * breath + 0.012 * Math.sin(t * 1.3) * (1 - kD);
+  wLean -= 0.07 * ramp(t, 8.6, 9.8) * (1 - ramp(t, 18.2, 19.8)); // elegant dance posture
+  wLean -= 0.03 * Math.sin(beat) * env;
+  wLean += 0.045 * ramp(t, 18.4, 20.4);
+  const wTilt = -0.02 + 0.26 * Math.pow(Math.sin(Math.PI * seg(t, 6.0, 6.9)), 2) // the nod
+              - 0.05 * ramp(t, 8.6, 9.8) - 0.09 * ramp(t, 18.4, 20.4)            // look up into his eyes
+              + 0.25 * kK;                                                        // tip forehead toward his lips
+
+  // Her spin: one full turn under his raised arm
+  const wHeading = Math.PI + Math.PI * 2 * easeInOutCubic(seg(t, 13.0, 15.0));
+
+  const step = t > 8.5 ? { dur: 0.38, lift: 3, thr: 5 } : { dur: 0.44, lift: 5, thr: 6.5 };
+  const bob = -0.8 * (1 + Math.cos(beat)) * env; // waltz rise & fall
+
+  return {
+    kiss: kK,
+    man:   { x: manX,   heading: 0,        lean: mLean, tilt: mTilt, bob: bob - 0.25 * (1 + breath), breath, step },
+    woman: { x: womanX, heading: wHeading, lean: wLean, tilt: wTilt, bob: bob - 0.2 * (1 + breath) - 1.0 * kK, breath, step }
+  };
+}
+
+// Where his hands go over time
+function manTargets(t) {
+  const m = man, w = woman, j = m.j;
+  const sh = toWorld(m, j.shoulder.x, j.shoulder.y);
+  const restN = restWorld(m, 0.8), restF = restWorld(m, -1.5);
+  const wHip = w.j.hip.y;
+  const kS = bump(t, 12.5, 13.1, 15.3, 16.0), kE = ramp(t, 18.5, 20.4);
+
+  let pN = mixP(restN, { x: sh.x + 38, y: sh.y - 20 }, ramp(t, 4.9, 5.8));            // offer hand
+  pN = mixP(pN, { x: (m.x + w.x) / 2 + 3, y: sh.y + 6 }, ramp(t, 8.6, 9.8));           // dance hold
+  pN = mixP(pN, { x: w.x - 3, y: w.j.head.y + w.dims.headR + 4 }, kS);                 // raise for her spin
+  pN = mixP(pN, { x: w.x - 3, y: wHip + 10 }, kE);                                     // hand on her hip
+
+  let pF = mixP(restF, toWorld(m, -11, j.hip.y + 18), bump(t, 4.8, 5.5, 8.0, 8.8));    // behind back while bowing
+  pF = mixP(pF, { x: w.x + 9, y: wHip + 24 }, ramp(t, 8.8, 10.0));                     // her back
+  pF = mixP(pF, restF, kS);
+  pF = mixP(pF, { x: w.x + 3, y: wHip + 9 }, kE);                                      // other hip
+  return { pN, pF };
+}
+// Where her hands go over time
+function womanTargets(t) {
+  const w = woman, m = man;
+  const restN = restWorld(w, 0.6), restF = restWorld(w, -1.2);
+  const grip = gripWorld(m, m.j.near);
+  const msh = toWorld(m, m.j.shoulder.x, m.j.shoulder.y);
+  const kS = bump(t, 12.5, 13.1, 15.3, 16.0), kE = ramp(t, 18.5, 20.4);
+
+  let pN = mixP(restN, grip, ramp(t, 7.0, 8.0));                         // place hand in his palm
+  pN = mixP(pN, { x: msh.x + 4, y: msh.y + 3 }, kE);                    // hand on his shoulder
+  let pF = mixP(restF, { x: msh.x + 1, y: msh.y + 3 }, ramp(t, 8.9, 10.1));
+  const sh = w.j.shoulder;
+  pF = mixP(pF, toWorld(w, sh.x + 20, sh.y - 28), kS);                  // graceful arm during spin
+  pF = mixP(pF, { x: msh.x - 1, y: msh.y + 4 }, kE);
+  return { pN, pF };
+}
+
+// Cloth & hair secondary motion (damped springs)
+function updateSkirt(fig, dt) {
+  const sk = fig.skirt;
+  const target = clamp(-fig.vel * 0.16, -10, 10);
+  sk.sv += ((target - sk.sway) * 38 - sk.sv * 6.5) * dt; sk.sway += sk.sv * dt;
+  const ft = clamp(Math.abs(fig.omega) * 0.2, 0, 1) + clamp(Math.abs(fig.vel) * 0.002, 0, 0.08);
+  sk.fv += ((ft - sk.flare) * 26 - sk.fv * 5.5) * dt; sk.flare = Math.max(-0.05, sk.flare + sk.fv * dt);
+  sk.ph += dt * (1.6 + Math.abs(fig.omega) * 2.2 + Math.abs(fig.vel) * 0.05);
+}
+function updateHair(fig, dt, t) {
+  const h = fig.hair;
+  const hx = fig.x + fig.j.head.x * fig.f;
+  const hv = (h.prev === null || dt <= 0) ? 0 : (hx - h.prev) / dt;
+  h.prev = hx;
+  const target = clamp(-hv * 0.03 * (fig.f >= 0 ? 1 : -1) - fig.omega * 0.07, -0.5, 0.5) + Math.sin(t * 1.1) * 0.03;
+  h.sv += ((target - h.sway) * 55 - h.sv * 7) * dt;
+  h.sway += h.sv * dt;
+}
+
+function update(t, dt) {
+  const P = choreograph(t);
+  [[man, P.man], [woman, P.woman]].forEach(([fig, p]) => {
+    const vRaw = dt > 0 ? (p.x - fig.rawX) / dt : 0;   // velocity from the uncorrected position
+    const oRaw = dt > 0 ? (p.heading - fig.heading) / dt : 0;
+    fig.vel = lerp(fig.vel, vRaw, 0.5);
+    fig.omega = lerp(fig.omega, oRaw, 0.5);
+    fig.rawX = p.x;
+    fig.x = p.x; fig.heading = p.heading; fig.f = dispF(Math.cos(p.heading));
+    updateFeet(fig, dt, p.step);
+    buildBody(fig, p);
+  });
+
+  // Phase 5b: line his lips up exactly with her forehead (works on any screen size)
+  if (P.kiss > 0) {
+    const lips = headPointWorld(man, KISS.manLips);
+    const brow = headPointWorld(woman, KISS.womanForehead);
+    const ex = clamp(brow.x - lips.x, -8, 8);
+    const ey = clamp(brow.y - lips.y, -8, 8);
+    man.x += ex * P.kiss;                          // close the small gap
+    if (ey > 0) P.woman.bob -= ey * P.kiss;        // she softens her knees...
+    else        P.man.bob   += ey * P.kiss;        // ...or he does
+    buildBody(man, P.man);
+    buildBody(woman, P.woman);
+  }
+
+  const mt = manTargets(t);   buildArms(man, mt.pN, mt.pF);
+  const wt = womanTargets(t); buildArms(woman, wt.pN, wt.pF);
+  updateSkirt(woman, dt);
+  updateHair(woman, dt, t);
+  man.glint   = (0.3 + 0.4 * ramp(t, 18.6, 20.6)) * (1 - 0.6 * P.kiss);
+  woman.glint = (0.35 + 0.45 * ramp(t, 18.6, 20.6)) * (1 - P.kiss); // she closes her eyes
+  updateBokeh(dt, t);
+  updateMotes(t, dt);
+}
+
+function reset() {
+  T = 0;
+  const P = choreograph(0);
+  [[man, P.man], [woman, P.woman]].forEach(([fig, p]) => {
+    fig.x = p.x; fig.rawX = p.x;
+    fig.heading = p.heading; fig.f = dispF(Math.cos(p.heading));
+    fig.vel = 0; fig.omega = 0;
+    const sg = fig.f >= 0 ? 1 : -1;
+    fig.feet.forEach((ft, i) => { ft.x = fig.x + fig.restOff[i] * sg; ft.lift = 0; ft.step = null; });
+    fig.skirt = { sway: 0, sv: 0, flare: 0, fv: 0, ph: 0 };
+    fig.hair = { sway: 0, sv: 0, prev: null };
+  });
+  motes.length = 0;
+  update(0, 0);
+}
+
+/* =====================================================================
+   5. ANIMATION LOOP
+   ===================================================================== */
+function drawContactShadow(fig) {
+  const rx = 26 * S * fig.k, ry = 4 * S;
+  ctx.save();
+  ctx.translate(CX + fig.x * S, FLOOR);
+  ctx.scale(1, ry / rx);
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+  g.addColorStop(0, 'rgba(0,0,0,0.55)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, 0, rx, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+function drawHalo(t) {
+  const x = CX + ((man.x + woman.x) / 2) * S, y = FLOOR - 115 * S, r = 170 * S;
+  const a = 0.08 + 0.07 * ramp(t, 18, 21) + 0.05 * ramp(t, 21.6, 23.2); // warms up for the kiss
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, `rgba(255,214,160,${a})`); g.addColorStop(1, 'rgba(255,214,160,0)');
+  ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  ctx.restore();
+}
+
+function render(t) {
+  ctx = mainCtx;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+
+  // Background
+  ctx.drawImage(bgCanvas, 0, 0);
+  drawStars(t);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter'; drawBokeh(false, t); ctx.restore();
+
+  // Floor reflection (rendered upside-down at half resolution = naturally soft)
+  reflCtx.setTransform(1, 0, 0, 1, 0, 0);
+  reflCtx.clearRect(0, 0, reflCanvas.width, reflCanvas.height);
+  reflCtx.setTransform(0.5, 0, 0, -0.5, 0, FLOOR);
+  ctx = reflCtx; REFLECT = true;
+  drawCharacters();
+  REFLECT = false; ctx = mainCtx;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, FLOOR, W, H - FLOOR); ctx.clip();
+  ctx.globalAlpha = REFLECTION_STRENGTH;
+  ctx.drawImage(reflCanvas, 0, 0, reflCanvas.width, reflCanvas.height, 0, 0, reflCanvas.width * 2, reflCanvas.height * 2);
+  ctx.restore();
+  const ff = ctx.createLinearGradient(0, FLOOR, 0, H);
+  ff.addColorStop(0, 'rgba(6,7,14,0)'); ff.addColorStop(1, 'rgba(4,5,10,0.85)');
+  ctx.fillStyle = ff; ctx.fillRect(0, FLOOR, W, H - FLOOR);
+
+  // Dancers
+  drawContactShadow(man);
+  drawContactShadow(woman);
+  drawHalo(t);
+  drawCharacters();
+
+  // Foreground atmosphere
+  drawMotes();
+  ctx.save(); ctx.globalCompositeOperation = 'lighter'; drawBokeh(true, t); ctx.restore();
+
+  // Vignette
+  const vg = ctx.createRadialGradient(CX, H * 0.55, Math.min(W, H) * 0.35, CX, H * 0.55, Math.max(W, H) * 0.85);
+  vg.addColorStop(0, 'rgba(0,0,5,0)'); vg.addColorStop(1, 'rgba(0,0,5,0.6)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+
+  // Fade in from black
+  if (t < 1.6) {
+    ctx.fillStyle = `rgba(3,4,10,${1 - easeInOutSine(t / 1.6)})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+  // Replay hint once the kiss has settled
+  if (t > 25) {
+    ctx.globalAlpha = clamp((t - 25) / 1.5, 0, 1) * 0.5;
+    ctx.fillStyle = '#efe3cf';
+    ctx.font = `italic ${Math.round(13 * DPR)}px Georgia, 'Times New Roman', serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText('click or tap to replay', CX, H - 22 * DPR);
+    ctx.globalAlpha = 1;
+  }
+}
+
+let T = 0, last = performance.now();
+function frame(now) {
+  let dt = (now - last) / 1000;
+  last = now;
+  if (!(dt > 0)) dt = 0;
+  dt = Math.min(dt, 1 / 24) * PLAYBACK_SPEED; // avoid big jumps after tab switches
+  T += dt;
+  update(T, dt);
+  render(T);
+  requestAnimationFrame(frame);
+}
+
+canvas.addEventListener('pointerdown', reset);
+window.addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R' || e.key === ' ') reset(); });
+
+resize();
+reset();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
